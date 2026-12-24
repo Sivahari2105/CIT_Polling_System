@@ -4,7 +4,7 @@ import { useMemo, useState } from 'react'
 import { Download, Eye } from 'lucide-react'
 import SectionPicker from './SectionPicker'
 import Table from './Table'
-import { EmptyState, FadeIn, RefreshButton, Spinner } from '@/components/ui'
+import { EmptyState, FadeIn, LoadMoreButton, RefreshButton, Spinner } from '@/components/ui'
 import { LIVE_REFRESH_MS, useApi } from '@/lib/api'
 import { formatDateTime, percent } from '@/lib/format'
 import { countOptions } from '@/lib/poll-rules'
@@ -15,9 +15,11 @@ interface Props {
   pollId: number | null
   onSelect: (pollId: number | null) => void
   onExport: (poll: StaffPoll, results: PollResults) => void
+  /** Null when every poll is already in the list. */
+  onLoadMore: (() => Promise<void>) | null
 }
 
-export default function ResponsesTab({ polls, pollId, onSelect, onExport }: Props) {
+export default function ResponsesTab({ polls, pollId, onSelect, onExport, onLoadMore }: Props) {
   const poll = polls.find((item) => item.id === pollId)
   return (
     <FadeIn>
@@ -46,6 +48,7 @@ export default function ResponsesTab({ polls, pollId, onSelect, onExport }: Prop
           Choose a poll above, or open one from the Polls tab.
         </EmptyState>
       )}
+      {!poll && onLoadMore && <LoadMoreButton onLoad={onLoadMore} />}
     </FadeIn>
   )
 }

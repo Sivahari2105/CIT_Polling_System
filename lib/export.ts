@@ -75,11 +75,11 @@ export function exportPollResults(poll: StaffPoll, { students, responses }: Poll
   ])
 }
 
-export const exportLeetCode = (title: string, rows: { student: ClassStudent; stats: LeetCodeResult }[]) =>
+export const exportLeetCode = (title: string, rows: { student: ClassStudent; stats: LeetCodeResult; fetchedAt: string | null }[]) =>
   saveWorkbook(title, [
     {
       name: 'LeetCode Data',
-      rows: rows.map(({ student, stats }, index) => ({
+      rows: rows.map(({ student, stats, fetchedAt }, index) => ({
         'S.No': index + 1,
         'Registration No': student.reg_no,
         Name: student.name,
@@ -100,6 +100,7 @@ export const exportLeetCode = (title: string, rows: { student: ClassStudent; sta
         'Top Percentage': stats.topPercentage,
         Badge: stats.badge,
         'Contest Badge': stats.contestBadge,
+        'Fetched At': formatDateTime(fetchedAt),
       })),
     },
   ])

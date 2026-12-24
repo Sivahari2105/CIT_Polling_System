@@ -61,6 +61,15 @@ export interface StaffPoll extends Omit<PollRow, 'class_id' | 'group_id'> {
   is_owner: boolean
 }
 
+/** Some of a staff member's polls, newest first. */
+export interface StaffPollPage {
+  polls: StaffPoll[]
+  /** How many polls there are on all pages together. */
+  total: number
+  /** Pass back to get the next, older page. Null on the last page. */
+  nextCursor: string | null
+}
+
 export interface StudentPoll extends PollFields {
   id: number
   staff_name: string
@@ -106,6 +115,16 @@ export interface PollInput {
   deadlineAt: string | null
   scheduledAt: string | null
   autoDeleteDays: number
+}
+
+/** What is known about one student's LeetCode profile. */
+export interface LeetCodeRow {
+  reg_no: string
+  stats: LeetCodeResult | null
+  error: string | null
+  /** True while waiting to be fetched. Older `stats` may still be shown. */
+  queued: boolean
+  fetched_at: string | null
 }
 
 export interface LeetCodeResult {

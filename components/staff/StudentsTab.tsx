@@ -72,7 +72,7 @@ export default function StudentsTab({ overview, onRefresh, onExport }: Props) {
         ]}
       />
 
-      {showLeetCode && <LeetCodeDialog title={name} students={visible} onClose={() => setShowLeetCode(false)} />}
+      {showLeetCode && <LeetCodeDialog title={name} classId={selected?.id ?? null} students={visible} onClose={() => setShowLeetCode(false)} />}
     </FadeIn>
   )
 }

@@ -1,64 +1,92 @@
 'use client'
 
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Download, RefreshCw } from 'lucide-react'
 import toast from 'react-hot-toast'
 import Table from './Table'
 import { Modal } from '@/components/ui'
-import { api, errorMessage } from '@/lib/api'
+import { api, errorMessage, startPolling, useApi } from '@/lib/api'
 import { exportLeetCode } from '@/lib/export'
-import type { ClassStudent, LeetCodeResult } from '@/types'
+import { formatDateTime } from '@/lib/format'
+import type { ClassStudent, LeetCodeRow } from '@/types'
 
-// LeetCode blocks clients that send requests too quickly.
-const DELAY_MS = 500
+/** Pause between two batches. The server also spaces out the requests within a batch. */
+const BATCH_PAUSE_MS = 2_000
 
-type Row = { student: ClassStudent; stats?: LeetCodeResult; error?: string }
+interface Props {
+  title: string
+  /** Null for every class the person looks after. */
+  classId: number | null
+  students: ClassStudent[]
+  onClose: () => void
+}
 
-export default function LeetCodeDialog({ title, students, onClose }: { title: string; students: ClassStudent[]; onClose: () => void }) {
-  const [rows, setRows] = useState<Row[]>([])
-  const [isFetching, setIsFetching] = useState(false)
+function statusOf({ queued, stats, error }: LeetCodeRow) {
+  if (queued) return { text: error ? `Will retry: ${error}` : 'Waiting', style: 'text-amber-400' }
+  if (error) return { text: error, style: 'text-red-400' }
+  return stats ? { text: 'Success', style: 'text-green-400' } : { text: 'Not fetched', style: 'text-slate-400' }
+}
+
+export default function LeetCodeDialog({ title, classId, students, onClose }: Props) {
+  const { data, error, refresh } = useApi<LeetCodeRow[]>(`/api/leetcode${classId ? `?classId=${classId}` : ''}`)
+  const [isStarting, setIsStarting] = useState(false)
+  const [workError, setWorkError] = useState<string | null>(null)
   const [query, setQuery] = useState('')
-  const cancelled = useRef(false)
 
+  const rows = useMemo(() => {
+    const byRegNo = new Map(students.map((student) => [student.reg_no, student]))
+    return (data ?? []).flatMap((row) => {
+      const student = byRegNo.get(row.reg_no)
+      return student ? [{ ...row, student }] : []
+    })
+  }, [data, students])
+  const hasQueue = rows.some((row) => row.queued)
+
+  // While this window is open it asks the server to work through the queue, even in a hidden tab.
   useEffect(() => {
-    cancelled.current = false
-    return () => {
-      cancelled.current = true
-    }
-  }, [])
-
-  const fetchAll = async () => {
-    setRows([])
-    setIsFetching(true)
-    for (const student of students) {
-      if (cancelled.current) return
-      const username = student.leetcode_contest_id?.trim()
-      let row: Row = { student, error: 'No LeetCode ID' }
-      if (username) {
-        try {
-          row = { student, stats: await api<LeetCodeResult>('/api/leetcode', 'POST', { username }) }
-        } catch (error) {
-          row = { student, error: errorMessage(error) }
-        }
-        await new Promise((resolve) => setTimeout(resolve, DELAY_MS))
+    if (!hasQueue) return
+    const work = async () => {
+      try {
+        await api('/api/leetcode/work', 'POST')
+        setWorkError(null)
+      } catch (error) {
+        setWorkError(errorMessage(error))
+        throw error
       }
-      setRows((previous) => [...previous, row])
+      await refresh()
     }
-    setIsFetching(false)
+    return startPolling(work, BATCH_PAUSE_MS, { whileHidden: true })
+  }, [hasQueue, refresh])
+
+  const start = async () => {
+    setIsStarting(true)
+    try {
+      const { queued } = await api<{ queued: number }>('/api/leetcode', 'POST', { classId })
+      if (queued === 0) toast.success('Everything was fetched within the last hour')
+      await refresh()
+    } catch (error) {
+      toast.error(errorMessage(error))
+    } finally {
+      setIsStarting(false)
+    }
   }
 
-  const fetched = rows.flatMap(({ student, stats }) => (stats ? [{ student, stats }] : []))
+  const isFetching = isStarting || hasQueue
+  const fetched = rows.flatMap(({ student, stats, fetched_at }) => (stats ? [{ student, stats, fetchedAt: fetched_at }] : []))
+  const finished = rows.filter((row) => !row.queued && (row.stats || row.error)).length
+  const failed = rows.filter((row) => !row.queued && row.error).length
   const search = query.trim().toLowerCase()
   const visible = rows.filter(({ student }) =>
     [student.name, student.reg_no, student.leetcode_contest_id].some((value) => value?.toLowerCase().includes(search))
   )
-  const progress = students.length ? Math.round((rows.length / students.length) * 100) : 0
+  const progress = rows.length ? Math.round((finished / rows.length) * 100) : 0
+  const problem = error ?? workError
 
   return (
     <Modal title={`LeetCode Data – ${title}`} onClose={onClose} size="max-w-7xl">
       <div className="space-y-4">
         <div className="flex flex-wrap items-center gap-3">
-          <button onClick={fetchAll} disabled={isFetching || students.length === 0} className="btn-primary flex items-center space-x-2 disabled:opacity-50">
+          <button onClick={start} disabled={isFetching || !data || students.length === 0} className="btn-primary flex items-center space-x-2 disabled:opacity-50">
             <RefreshCw className={`w-4 h-4 ${isFetching ? 'animate-spin' : ''}`} />
             <span>{isFetching ? `Fetching... ${progress}%` : 'Start Fetching'}</span>
           </button>
@@ -79,9 +107,17 @@ export default function LeetCodeDialog({ title, students, onClose }: { title: st
             className="input-field max-w-sm"
           />
           <span className="text-sm text-slate-400">
-            {students.length} students • {fetched.length} fetched • {rows.length - fetched.length} failed
+            {students.length} students • {fetched.length} fetched • {failed} failed
           </span>
         </div>
+        {problem && (
+          <p role="alert" className="text-sm text-red-300">
+            {problem}
+          </p>
+        )}
+        <p className="text-sm text-slate-400">
+          Results are saved and reused for an hour. If you close this window, open it again to carry on.
+        </p>
         <div className="w-full bg-slate-700 rounded-full h-2">
           <div className="bg-gradient-to-r from-primary-500 to-accent-500 h-2 rounded-full transition-all" style={{ width: `${progress}%` }} />
         </div>
@@ -89,7 +125,7 @@ export default function LeetCodeDialog({ title, students, onClose }: { title: st
           rows={visible}
           rowKey={({ student }) => student.reg_no}
           headerStyle="from-violet-600/90 via-purple-600/90 to-fuchsia-600/90"
-          empty={rows.length ? 'No matches' : 'Click "Start Fetching" to load LeetCode data. Closing this window stops it.'}
+          empty={data ? 'No students found' : 'Loading...'}
           columns={[
             { header: 'Student', cell: ({ student }) => `${student.name} (${student.reg_no})`, className: 'text-white' },
             { header: 'LeetCode', cell: ({ student }) => student.leetcode_contest_id || 'N/A', className: 'font-mono text-slate-300' },
@@ -101,8 +137,9 @@ export default function LeetCodeDialog({ title, students, onClose }: { title: st
             { header: 'Contests', cell: ({ stats }) => stats?.attendedContests ?? '–' },
             {
               header: 'Status',
-              cell: ({ error }) => <span className={error ? 'text-red-400' : 'text-green-400'}>{error ?? 'Success'}</span>,
+              cell: (row) => <span className={statusOf(row).style}>{statusOf(row).text}</span>,
             },
+            { header: 'Fetched', cell: ({ fetched_at }) => (fetched_at ? formatDateTime(fetched_at) : '–') },
           ]}
         />
       </div>

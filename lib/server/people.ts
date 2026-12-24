@@ -1,11 +1,7 @@
 import 'server-only'
+import { STUDENT_COLUMNS, allClasses } from './classes'
 import { db, unwrap } from './db'
 import type { ClassRow, Role, StaffRole, Student } from '@/types'
-
-const STUDENT_COLUMNS =
-  'reg_no, name, email, department, section, year, gender, h_d, mobile_number, leetcode_contest_id'
-
-export { STUDENT_COLUMNS }
 
 export interface StudentActor {
   role: 'student'
@@ -26,11 +22,9 @@ export interface StaffActor {
 
 export type Actor = StudentActor | StaffActor
 
-async function findByEmail<T extends { email: string | null }>(table: 'students' | 'staffs', columns: string, email: string) {
-  // ilike ignores case; escape its wildcards so that "a_b" cannot match "axb".
-  const pattern = email.replace(/[\\%_]/g, '\\$&')
-  const rows = unwrap(await db().from(table).select(columns).ilike('email', pattern).limit(2)) as unknown as T[]
-  return rows.find((row) => row.email?.trim().toLowerCase() === email)
+/** The database keeps emails trimmed and in lowercase, so an exact match can use the index. */
+async function findByEmail<T>(table: 'students' | 'staffs', columns: string, email: string) {
+  return unwrap(await db().from(table).select(columns).eq('email', email).maybeSingle()) as T | null
 }
 
 type StaffRow = {
@@ -44,24 +38,17 @@ type StaffRow = {
 }
 
 async function staffClasses(staff: StaffRow, role: StaffRole): Promise<ClassRow[]> {
-  let query = db().from('classes').select('id, department, section, year')
-  if (role === 'hod') {
-    if (!staff.department) return []
-    query = query.eq('department', staff.department)
-  } else if (staff.class_id) {
-    query = query.eq('id', staff.class_id)
-  } else if (staff.department && staff.section) {
-    query = query.eq('department', staff.department).eq('section', staff.section)
-  } else {
-    return []
-  }
-  return unwrap(await query.order('section').order('year')) as ClassRow[]
+  const classes = await allClasses()
+  if (role === 'hod') return classes.filter((item) => item.department === staff.department)
+  if (staff.class_id) return classes.filter((item) => item.id === staff.class_id)
+  if (!staff.department || !staff.section) return []
+  return classes.filter((item) => item.department === staff.department && item.section === staff.section)
 }
 
 /** Looks a person up by email. Students win if an email is in both tables. */
 export async function findActor(rawEmail: string | null | undefined): Promise<Actor | null> {
   const email = rawEmail?.trim().toLowerCase()
-  if (!email || email.includes('*')) return null
+  if (!email) return null
 
   const student = await findByEmail<Student>('students', STUDENT_COLUMNS, email)
   if (student) return { role: 'student', id: student.reg_no, name: student.name, student }

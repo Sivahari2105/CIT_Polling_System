@@ -8,10 +8,11 @@ import PollCard from './PollCard'
 import PollModal from './PollModal'
 import ResponsesTab from './ResponsesTab'
 import StudentsTab from './StudentsTab'
-import { EmptyState, FadeIn, PageStatus, RefreshButton } from '@/components/ui'
-import { LIVE_REFRESH_MS, api, errorMessage, useApi } from '@/lib/api'
+import { EmptyState, FadeIn, LoadMoreButton, PageStatus, RefreshButton } from '@/components/ui'
+import { api, errorMessage, useApi } from '@/lib/api'
 import { exportPollResults, exportStudents } from '@/lib/export'
 import { classLabel } from '@/lib/poll-rules'
+import { useStaffPolls } from '@/lib/staff-polls'
 import type { ClassStudent, PollResults, StaffOverview, StaffPoll } from '@/types'
 
 const TABS = [
@@ -26,7 +27,7 @@ const ACTION = 'w-full flex items-center justify-center space-x-2 py-3 px-4 bg-g
 /** Dashboard for faculty (their own class) and HODs (every class in the department). */
 export default function StaffDashboard() {
   const overview = useApi<StaffOverview>('/api/staff')
-  const polls = useApi<StaffPoll[]>('/api/polls', LIVE_REFRESH_MS)
+  const polls = useStaffPolls()
   const [activeTab, setActiveTab] = useState<(typeof TABS)[number]['id']>('overview')
   const [selectedPollId, setSelectedPollId] = useState<number | null>(null)
   const [form, setForm] = useState<{ poll?: StaffPoll } | null>(null)
@@ -157,7 +158,7 @@ export default function StaffDashboard() {
               {[
                 { label: 'Total Students', value: students.length, icon: Users, color: 'from-blue-500 to-cyan-500' },
                 ...(isHod ? [{ label: 'Total Sections', value: classes.length, icon: Building, color: 'from-emerald-500 to-teal-500' }] : []),
-                { label: 'Active Polls', value: polls.data.length, icon: BarChart3, color: 'from-purple-500 to-pink-500' },
+                { label: 'Active Polls', value: polls.data.total, icon: BarChart3, color: 'from-purple-500 to-pink-500' },
               ].map(({ label, value, icon: Icon, color }) => (
                 <div key={label} className="card text-center">
                   <div className={`w-16 h-16 bg-gradient-to-br ${color} rounded-xl flex items-center justify-center mx-auto mb-4 shadow-lg`}>
@@ -203,30 +204,39 @@ export default function StaffDashboard() {
                 </button>
               </div>
             </div>
-            {polls.data.length === 0 ? (
+            {polls.data.polls.length === 0 ? (
               <EmptyState icon={BarChart3} title="No polls created yet">
                 Create your first poll to get started.
               </EmptyState>
             ) : (
-              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-                {polls.data.map((poll) => (
-                  <PollCard
-                    key={poll.id}
-                    poll={poll}
-                    busy={busyPollId === poll.id}
-                    onView={() => openResponses(poll)}
-                    onEdit={() => setForm({ poll })}
-                    onExport={() => exportFromCard(poll)}
-                    onDelete={() => deletePoll(poll)}
-                  />
-                ))}
-              </div>
+              <>
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+                  {polls.data.polls.map((poll) => (
+                    <PollCard
+                      key={poll.id}
+                      poll={poll}
+                      busy={busyPollId === poll.id}
+                      onView={() => openResponses(poll)}
+                      onEdit={() => setForm({ poll })}
+                      onExport={() => exportFromCard(poll)}
+                      onDelete={() => deletePoll(poll)}
+                    />
+                  ))}
+                </div>
+                {polls.loadMore && <LoadMoreButton onLoad={polls.loadMore} />}
+              </>
             )}
           </FadeIn>
         )}
 
         {activeTab === 'responses' && (
-          <ResponsesTab polls={polls.data} pollId={selectedPollId} onSelect={setSelectedPollId} onExport={saveResults} />
+          <ResponsesTab
+            polls={polls.data.polls}
+            pollId={selectedPollId}
+            onSelect={setSelectedPollId}
+            onExport={saveResults}
+            onLoadMore={polls.loadMore}
+          />
         )}
       </main>
 

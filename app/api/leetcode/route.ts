@@ -1,11 +1,20 @@
 import { HttpError, readJson, requireStaff, route } from '@/lib/server/http'
-import { leetCodeStats } from '@/lib/server/leetcode'
+import { leetCodeRows, queueLeetCode } from '@/lib/server/leetcode'
 
-export const POST = route(async (request) => {
-  await requireStaff()
-  const { username } = await readJson(request)
-  if (typeof username !== 'string' || !/^[\w.-]{1,50}$/.test(username)) {
-    throw new HttpError(400, 'Invalid LeetCode username')
-  }
-  return leetCodeStats(username)
-})
+export const dynamic = 'force-dynamic'
+
+/** Null means every class the person looks after. */
+function parseClassId(value: unknown) {
+  if (value === null || value === undefined) return null
+  const id = Number(value)
+  if (!Number.isInteger(id) || id <= 0) throw new HttpError(400, 'Invalid section')
+  return id
+}
+
+export const GET = route(async (request) =>
+  leetCodeRows(await requireStaff(), parseClassId(new URL(request.url).searchParams.get('classId')))
+)
+
+export const POST = route(async (request) =>
+  queueLeetCode(await requireStaff(), parseClassId((await readJson(request)).classId))
+)

@@ -78,6 +78,26 @@ export function RefreshButton({ onRefresh, className = 'btn-accent' }: { onRefre
   )
 }
 
+/** Loads the next page of a list that is shown newest first. */
+export function LoadMoreButton({ onLoad }: { onLoad: () => Promise<unknown> }) {
+  const [busy, setBusy] = useState(false)
+  const handleClick = async () => {
+    setBusy(true)
+    try {
+      await onLoad()
+    } catch (error) {
+      toast.error(errorMessage(error))
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <button onClick={handleClick} disabled={busy} className="btn-secondary block mx-auto disabled:opacity-50">
+      {busy ? 'Loading...' : 'Load older polls'}
+    </button>
+  )
+}
+
 /** Dialog that closes on Escape and stops the page behind it from scrolling. */
 export function Modal({
   title,

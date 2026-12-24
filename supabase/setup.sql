@@ -73,6 +73,20 @@ create table if not exists public.poll_responses (
   constraint poll_responses_poll_id_student_reg_no_key unique (poll_id, student_reg_no)
 );
 
+-- LeetCode results, and the queue of profiles waiting to be fetched.
+create table if not exists public.leetcode_profiles (
+  username varchar(50) primary key,
+  stats jsonb,
+  error text,
+  -- When LeetCode last gave a definite answer.
+  fetched_at timestamptz,
+  -- Not null while waiting: the earliest time to fetch it.
+  queued_at timestamptz,
+  -- Set while a worker is fetching it.
+  claimed_at timestamptz,
+  attempts smallint not null default 0
+);
+
 -- 2. Bring older tables up to date ------------------------------------------
 
 -- When students may first see the poll. Null means straight away.
@@ -105,12 +119,95 @@ alter table public.polls drop constraint if exists check_auto_delete_days;
 alter table public.polls add constraint check_auto_delete_days
   check (auto_delete_days between 1 and 14 or auto_delete_days = 1000) not valid;
 
+-- Keep emails trimmed and in lowercase, so that sign-in can look them up by index.
+-- If this stops with "duplicate key", two rows have the same email in different
+-- letter case. Nothing has been changed: remove one of them and run this again.
+create or replace function public.normalize_email() returns trigger
+language plpgsql set search_path = '' as $$
+begin
+  new.email := lower(btrim(new.email, E' \t\r\n'));
+  return new;
+end $$;
+
+create or replace trigger normalize_email before insert or update of email on public.students
+  for each row execute function public.normalize_email();
+create or replace trigger normalize_email before insert or update of email on public.staffs
+  for each row execute function public.normalize_email();
+
+update public.students set email = email where email <> lower(btrim(email, E' \t\r\n'));
+update public.staffs set email = email where email <> lower(btrim(email, E' \t\r\n'));
+
 create index if not exists idx_students_class on public.students (department, section, year);
-create index if not exists idx_polls_class_id on public.polls (class_id);
+create index if not exists idx_polls_class_created on public.polls (class_id, created_at desc);
+drop index if exists public.idx_polls_class_id; -- Covered by the index above.
+create index if not exists idx_polls_auto_delete_at on public.polls (auto_delete_at) where auto_delete_at is not null;
 create index if not exists idx_polls_group_id on public.polls (group_id);
 create index if not exists idx_poll_responses_student on public.poll_responses (student_reg_no);
+create index if not exists idx_leetcode_profiles_queue on public.leetcode_profiles (queued_at) where queued_at is not null;
 
--- 3. Lock the tables down ----------------------------------------------------
+-- 3. Functions ---------------------------------------------------------------
+
+-- One page of polls for some classes, newest first. Rows of a multi-section poll were
+-- inserted together, so they share a created_at and are merged into one result.
+create or replace function public.staff_poll_page(
+  p_class_ids integer[], p_before timestamptz, p_before_id integer, p_limit integer
+) returns table (id integer, class_ids integer[], created_at timestamptz, total bigint)
+language sql stable set search_path = '' as $$
+  with grouped as (
+    select min(p.id) as id, array_agg(p.class_id) as class_ids, max(p.created_at) as created_at
+    from public.polls p
+    where p.class_id = any (p_class_ids) and (p.auto_delete_at is null or p.auto_delete_at > now())
+    group by coalesce(p.group_id::text, p.id::text)
+  )
+  select g.id, g.class_ids, g.created_at, (select count(*) from grouped)
+  from grouped g
+  where p_before is null or (g.created_at, g.id) < (p_before, p_before_id)
+  order by g.created_at desc, g.id desc
+  limit p_limit
+$$;
+
+-- Queues profiles that were never fetched, failed, or were fetched before p_stale_before.
+-- Returns how many were added.
+create or replace function public.queue_leetcode(p_usernames text[], p_stale_before timestamptz)
+returns integer language sql set search_path = '' as $$
+  with added as (
+    insert into public.leetcode_profiles as l (username, queued_at)
+    select distinct u, now() from unnest(p_usernames) u
+    order by u
+    on conflict (username) do update set queued_at = now(), attempts = 0
+    where l.queued_at is null and (l.fetched_at is null or l.fetched_at < p_stale_before)
+    returning 1
+  )
+  select count(*)::integer from added
+$$;
+
+-- Hands the next profiles to a worker. Only one worker runs at a time, because LeetCode
+-- blocks servers that ask too quickly. If a worker dies, its claim ends after 2 minutes.
+create or replace function public.claim_leetcode(p_limit integer)
+returns table (username varchar, attempts smallint)
+language plpgsql set search_path = '' as $$
+begin
+  perform pg_advisory_xact_lock(hashtext('pollflow.claim_leetcode'));
+  if exists (select 1 from public.leetcode_profiles l where l.claimed_at > now() - interval '2 minutes') then
+    return;
+  end if;
+  return query
+    update public.leetcode_profiles l set claimed_at = now(), attempts = l.attempts + 1
+    where l.username in (
+      select q.username from public.leetcode_profiles q
+      where q.queued_at <= now() order by q.queued_at, q.username limit p_limit
+    )
+    returning l.username, l.attempts;
+end $$;
+
+-- A function rather than a plain query, because a long list does not fit in a URL.
+create or replace function public.leetcode_for(p_usernames text[])
+returns setof public.leetcode_profiles
+language sql stable set search_path = '' as $$
+  select * from public.leetcode_profiles where username = any (p_usernames)
+$$;
+
+-- 4. Lock the tables down ----------------------------------------------------
 -- Only the Next.js server reads and writes data, using the service role key.
 -- The public (anon) key gets no access to these tables at all.
 
@@ -119,13 +216,33 @@ alter table public.staffs enable row level security;
 alter table public.students enable row level security;
 alter table public.polls enable row level security;
 alter table public.poll_responses enable row level security;
+alter table public.leetcode_profiles enable row level security;
 
-revoke all on public.classes, public.staffs, public.students, public.polls, public.poll_responses
+revoke all on public.classes, public.staffs, public.students, public.polls, public.poll_responses,
+  public.leetcode_profiles
   from anon, authenticated;
 
 grant select, insert, update, delete
-  on public.classes, public.staffs, public.students, public.polls, public.poll_responses
+  on public.classes, public.staffs, public.students, public.polls, public.poll_responses,
+  public.leetcode_profiles
   to service_role;
 grant usage, select on all sequences in schema public to service_role;
 
+revoke all on function public.staff_poll_page, public.queue_leetcode, public.claim_leetcode, public.leetcode_for
+  from public, anon, authenticated;
+grant execute on function public.staff_poll_page, public.queue_leetcode, public.claim_leetcode, public.leetcode_for
+  to service_role;
+
 commit;
+
+-- 5. Scheduled clean-up ------------------------------------------------------
+-- Deletes expired polls, and their responses, every 10 minutes. The app already hides
+-- them once they expire. Running this again replaces the job.
+
+create extension if not exists pg_cron;
+
+select cron.schedule(
+  'pollflow-delete-expired-polls',
+  '*/10 * * * *',
+  $$delete from public.polls where auto_delete_at <= now()$$
+);

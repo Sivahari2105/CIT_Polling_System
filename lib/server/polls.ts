@@ -1,8 +1,10 @@
 import 'server-only'
 import { randomUUID } from 'crypto'
+import { cached } from './cache'
+import { classesOf, studentsIn } from './classes'
 import { db, fetchAll, unwrap } from './db'
 import { HttpError } from './http'
-import { STUDENT_COLUMNS, type StaffActor, type StudentActor } from './people'
+import type { StaffActor, StudentActor } from './people'
 import {
   CATEGORIES,
   MAX_AUTO_DELETE_DAYS,
@@ -16,16 +18,13 @@ import {
   validatePoll,
 } from '@/lib/poll-rules'
 import type {
-  ClassRow,
-  ClassStudent,
   PollCategory,
   PollInput,
   PollResponse,
   PollResults,
   PollRow,
   StaffOverview,
-  StaffPoll,
-  Student,
+  StaffPollPage,
   StudentOverview,
 } from '@/types'
 
@@ -35,30 +34,6 @@ const POLL_COLUMNS =
 const RESPONSE_COLUMNS = 'id, poll_id, student_reg_no, response, option_index, responded_at'
 
 type PollWithStaff = PollRow & { staffs: { name: string } | null }
-
-const inClass = (student: Student, item: ClassRow) =>
-  student.department === item.department &&
-  student.section === item.section &&
-  (student.year === item.year || student.year === null || item.year === null)
-
-async function studentsIn(classes: ClassRow[]): Promise<ClassStudent[]> {
-  const departments = Array.from(new Set(classes.map((item) => item.department)))
-  const sections = Array.from(new Set(classes.flatMap((item) => item.section ?? [])))
-  if (departments.length === 0 || sections.length === 0) return []
-  const students = await fetchAll<Student>((from, to) =>
-    db()
-      .from('students')
-      .select(STUDENT_COLUMNS)
-      .in('department', departments)
-      .in('section', sections)
-      .order('reg_no')
-      .range(from, to)
-  )
-  return students.flatMap((student) => {
-    const match = classes.find((item) => inClass(student, item))
-    return match ? [{ ...student, class_id: match.id }] : []
-  })
-}
 
 // Staff ----------------------------------------------------------------------
 
@@ -72,38 +47,67 @@ export async function staffOverview(actor: StaffActor): Promise<StaffOverview> {
 
 const classIds = (actor: StaffActor) => actor.classes.map((item) => item.id)
 
-/** Polls for the classes this person looks after, with multi-section polls merged into one. */
-export async function staffPolls(actor: StaffActor): Promise<StaffPoll[]> {
-  if (actor.classes.length === 0) return []
-  unwrap(await db().from('polls').delete().lt('auto_delete_at', new Date().toISOString()))
+const PAGE_SIZE = 20
 
-  const rows = await fetchAll<PollWithStaff>((from, to) =>
-    db()
+/** A cursor is the creation time and id of the last poll on the previous page. */
+function parseCursor(cursor: string | null) {
+  if (!cursor) return { before: null, beforeId: null }
+  const [, before, id] = /^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d))_(\d{1,10})$/.exec(cursor) ?? []
+  const beforeId = Number(id)
+  if (!before || Number.isNaN(new Date(before).getTime()) || beforeId > 2147483647) {
+    throw new HttpError(400, 'Invalid page')
+  }
+  return { before, beforeId }
+}
+
+type PageRow = { id: number; class_ids: number[]; created_at: string; total: number }
+
+/**
+ * One page of polls for the classes this person looks after, newest first. The database
+ * merges the rows of a multi-section poll, so a poll is never split between two pages.
+ */
+export async function staffPolls(actor: StaffActor, cursor: string | null): Promise<StaffPollPage> {
+  const { before, beforeId } = parseCursor(cursor)
+  if (actor.classes.length === 0) return { polls: [], total: 0, nextCursor: null }
+
+  // Ask for one extra to learn whether there is another page.
+  const found = unwrap(
+    await db().rpc('staff_poll_page', {
+      p_class_ids: classIds(actor),
+      p_before: before,
+      p_before_id: beforeId,
+      p_limit: PAGE_SIZE + 1,
+    })
+  ) as PageRow[]
+  const page = found.slice(0, PAGE_SIZE)
+  if (page.length === 0) return { polls: [], total: 0, nextCursor: null }
+
+  const rows = unwrap(
+    await db()
       .from('polls')
       .select(`${POLL_COLUMNS}, staffs(name)`)
-      .in('class_id', classIds(actor))
-      .order('created_at', { ascending: false })
-      .order('id')
-      .range(from, to)
+      .in('id', page.map((row) => row.id))
       .returns<PollWithStaff[]>()
   )
-
-  const groups = new Map<string, StaffPoll>()
-  for (const { staffs, class_id, group_id, ...poll } of rows) {
-    const item = actor.classes.find((candidate) => candidate.id === class_id)!
-    const key = group_id ?? `poll-${poll.id}`
-    const group = groups.get(key)
-    if (group) group.classes.push(item)
-    else {
-      groups.set(key, {
-        ...poll,
-        staff_name: staffs?.name ?? 'Unknown',
-        classes: [item],
-        is_owner: poll.staff_id === actor.staffId,
-      })
-    }
+  const byId = new Map(rows.map((row) => [row.id, row]))
+  const last = page[page.length - 1]
+  return {
+    polls: page.flatMap(({ id, class_ids }) => {
+      const row = byId.get(id)
+      if (!row) return [] // Deleted between the two queries.
+      const { staffs, class_id, group_id, ...poll } = row
+      return [
+        {
+          ...poll,
+          staff_name: staffs?.name ?? 'Unknown',
+          classes: actor.classes.filter((item) => class_ids.includes(item.id)),
+          is_owner: poll.staff_id === actor.staffId,
+        },
+      ]
+    }),
+    total: page[0].total,
+    nextCursor: found.length > PAGE_SIZE ? `${last.created_at}_${last.id}` : null,
   }
-  return Array.from(groups.values())
 }
 
 async function findPoll(id: number): Promise<PollRow> {
@@ -259,31 +263,32 @@ export async function deletePoll(actor: StaffActor, id: number) {
 
 // Students -------------------------------------------------------------------
 
-async function classesOf(student: Student): Promise<ClassRow[]> {
-  const classes = unwrap(
-    await db()
-      .from('classes')
-      .select('id, department, section, year')
-      .eq('department', student.department)
-      .eq('section', student.section)
-  ) as ClassRow[]
-  return classes.filter((item) => inClass(student, item))
-}
+// Students of one class all ask for the same polls. Answers are never cached, and
+// `respond` reads the poll again, so a closed poll cannot be answered through this.
+const OPEN_POLLS_CACHE_MS = 5_000
+
+const openPollsOf = cached(OPEN_POLLS_CACHE_MS, (classId: number) => {
+  const now = `"${new Date().toISOString()}"`
+  return fetchAll<PollWithStaff>((from, to) =>
+    db()
+      .from('polls')
+      .select(`${POLL_COLUMNS}, staffs(name)`)
+      .eq('class_id', classId)
+      .or(`scheduled_at_time.is.null,scheduled_at_time.lte.${now}`)
+      .or(`deadline_at.is.null,deadline_at.gt.${now}`)
+      .or(`auto_delete_at.is.null,auto_delete_at.gt.${now}`)
+      .order('created_at', { ascending: false })
+      .order('id')
+      .range(from, to)
+      .returns<PollWithStaff[]>()
+  )
+})
 
 export async function studentOverview({ student }: StudentActor): Promise<StudentOverview> {
   const classes = await classesOf(student)
-  const rows = classes.length
-    ? await fetchAll<PollWithStaff>((from, to) =>
-        db()
-          .from('polls')
-          .select(`${POLL_COLUMNS}, staffs(name)`)
-          .in('class_id', classes.map((item) => item.id))
-          .order('created_at', { ascending: false })
-          .order('id')
-          .range(from, to)
-          .returns<PollWithStaff[]>()
-      )
-    : []
+  const rows = (await Promise.all(classes.map((item) => openPollsOf(item.id))))
+    .flat()
+    .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())
   const open = rows.filter((poll) => isOpenTo(poll, student.gender))
   const responses = open.length
     ? (unwrap(
