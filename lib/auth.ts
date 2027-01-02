@@ -1,8 +1,10 @@
+import { report } from './monitor'
 import type { NextAuthOptions } from 'next-auth'
 import GoogleProvider from 'next-auth/providers/google'
 import { findActor } from '@/lib/server/people'
 
 export const authOptions: NextAuthOptions = {
+  logger: { error: () => report('auth'), warn: () => report('auth') },
   providers: [
     GoogleProvider({
       clientId: process.env.GOOGLE_CLIENT_ID!,
@@ -15,8 +17,8 @@ export const authOptions: NextAuthOptions = {
     async signIn({ user }) {
       try {
         return (await findActor(user.email)) ? true : '/auth-error?type=not_found'
-      } catch (error) {
-        console.error('Sign-in lookup failed:', error)
+      } catch {
+        report('registration')
         return '/auth-error?type=database_error'
       }
     },

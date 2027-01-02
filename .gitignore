@@ -25,3 +25,4 @@ Polling_pics/
 docs/*
 !docs/DECISIONS.md
 !docs/RELEASE.md
+benchmarks/.sessions.local

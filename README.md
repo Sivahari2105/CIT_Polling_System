@@ -1,5 +1,7 @@
 # PollFlow (CIT Polling System)
 
+[![PollFlow CI](https://github.com/S-Sivahari/CIT_Polling_System/actions/workflows/ci.yml/badge.svg)](https://github.com/S-Sivahari/CIT_Polling_System/actions/workflows/ci.yml)
+
 Polls and attendance for Chennai Institute of Technology. Staff send a poll to their class sections, students answer it, and staff see and export who did and did not respond.
 
 ## What each role can do
@@ -20,15 +22,62 @@ Faculty also see polls the HOD sent to their class, but only the person who crea
 - **Deadline:** the poll disappears for students. Staff can still see it.
 - **Auto-delete:** 1 to 14 days after publishing, or permanent. The poll **and its responses** are deleted, so export first. Expired polls are hidden at once and removed by a database job that runs every 10 minutes.
 - **Editing:** once someone has answered, existing options are locked. New ones can be added at the end.
-- Dashboards refresh about every 15 seconds while the tab is open, and less often if the server is failing. A new or edited poll can take a further 5 seconds to reach students.
+- Dashboards refresh about every 15 seconds while the tab is open, and less often if the server is failing. A scheduled publication can wait for a five-second cache entry to expire before the next refresh.
 - Staff see the newest 20 polls first and can load older ones.
 
-## Setup
+## Local development with Docker
 
-You need Node.js 18.17 or newer, a Supabase project and a Google OAuth client.
+Use Node 24, npm and a running Docker engine (Linux containers). From the repo root run:
 
-1. **Install:** `npm install`
-2. **Database:** open the Supabase SQL editor, paste `supabase/setup.sql` and run it. It creates the tables, or updates older PollFlow tables without deleting rows, and schedules the clean-up of expired polls. **When you update the app, run it again before deploying the new code.**
+```sh
+npm ci
+npx supabase start -x studio,mailpit,imgproxy,storage-api,edge-runtime,logflare,vector,realtime,supavisor,postgres-meta
+node tests/prepare.mjs
+docker compose up --build -d --wait
+node tests/docker.mjs smoke
+```
+
+The CLI runs its own PostgreSQL, PostgREST and gateway on ports 54322 and 54321. Use a trusted local machine. The first launch downloads images. The preparation script only accepts the local CLI and connects to a fixed loopback database. It applies setup.sql locally and inserts 15 DEMO sections, 1,000 students and 25 staff from sample.sql. Repeating it rotates test secrets, so recreate the app afterwards. Never use live credentials here. The Compose app listens on http://127.0.0.1:3200. The login page shows the real Google provider with placeholder credentials. The smoke test issues short-lived NextAuth sessions outside the app for invented accounts. No authentication bypass is compiled into the server.
+
+Stop local services with `docker compose down` and `npx supabase stop`. Do not run seed or test scripts on a deployed server.
+
+## Checks
+
+Use the local setup above. The exact sequence is in [.github/workflows/ci.yml](.github/workflows/ci.yml). Run on an isolated, idle stack. Tests create and remove synthetic fixtures. Browser tests use Playwright Chromium.
+
+```sh
+npm run lint
+npm run type-check
+npm run build
+npm audit --omit=dev
+node tests/check-build.mjs
+node tests/monitor.mjs
+node tests/database.mjs race
+node tests/constraints.mjs
+node tests/usage.mjs
+node tests/access.mjs
+npx playwright install chromium --only-shell
+node tests/browser.mjs
+```
+
+For local review screenshots, run `node tests/browser.mjs --review` against the synthetic stack. The images go to ignored `docs/review/`. For a direct replay of the original TypeScript with full Git history, `node tests/baseline.mjs` intentionally fails on the race.
+
+Use `node tests/database.mjs legacy` only to reproduce the old race. It deliberately fails. It replays the two independent reads and writes from 69818c3 with both reads completed first. The race test uses two concurrent RPC calls instead. A saved answer must retain its exact label, or a writer must receive a conflict. The browser check issues encrypted fixture cookies outside the app and exercises the UI. It does not verify a real Google account.
+
+## Error monitoring
+
+The server writes structured JSON to the hosting logs with only service, a fixed event category and time. Filter for service `pollflow` and group by event. Registration, auth, API, render, LeetCode and Redis failures are separated. No exception strings, account details or request bodies are sent by this reporter. The host may have independent access logs. Review redaction and retention before release. No third-party telemetry collector is required.
+
+## Optional totals
+
+See [usage.sql](supabase/usage.sql) and the [owner checklist](docs/RELEASE.md). The optional counter survives poll deletion. It was off during the benchmark. The local test rolls the migration back.
+
+## Owner setup
+
+See the [owner release checklist, rollback and usage count](docs/RELEASE.md) first. You need Node.js 24, a Supabase project and a Google OAuth client.
+
+1. **Install:** `npm ci`
+2. **Database:** new installations use `supabase/setup.sql`. For a compatible existing 69818c3 setup, the owner backs up and applies `supabase/atomic-polls.sql` before deploying. Never seed a live database.
 3. **People:** fill `classes` first, then `staffs` and `students`, using the Supabase table editor or its CSV import.
    - Sign-in works only for emails in `staffs` or `students`.
    - `staffs.designation` is `HOD`, `CA` (class advisor) or `CDC`. Everyone except `HOD` gets the faculty dashboard.
@@ -68,7 +117,6 @@ The browser never talks to the database. Every request goes through `app/api`, w
 ## Handling many users
 
 - **Indexed sign-in lookup:** the database keeps emails in lowercase, so each request finds the person by index.
-- **Short caches:** the class list is remembered for 60 seconds and a class's open polls for 5 seconds, in each server process. People and answers are never cached.
 - **Pages:** `staff_poll_page` in the database returns polls 20 at a time, using a cursor.
 - **Spread-out refreshes:** browsers vary their refresh time and slow down after errors (`startPolling` in `lib/api.ts`).
 - **LeetCode queue:** `leetcode_profiles` is both the queue and the saved results. One worker runs at a time, and results are reused for an hour.
@@ -83,10 +131,12 @@ lib/poll-rules.ts     Poll rules used by both browser and server
 lib/server/           Database access, sign-in checks and poll operations
 supabase/setup.sql    Database tables and permissions
 types/                Shared types
-leetcode_fetcher/     Separate older LeetCode tool, not part of this app
+tests/                Local checks for security, access, concurrency and UI
+benchmarks/           k6 runner, reports and saved measurements
+docs/                 Decisions and owner release checklist
 ```
 
-Built with Next.js 14, TypeScript, Tailwind CSS, NextAuth and Supabase.
+Built with Next.js 16, React 19, TypeScript, Tailwind CSS, NextAuth, Supabase.
 
 ## Thank You
 

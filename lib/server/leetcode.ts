@@ -1,4 +1,5 @@
 import 'server-only'
+import { report } from '../monitor'
 import { studentsIn } from './classes'
 import { db, fetchAll, unwrap } from './db'
 import { HttpError } from './http'
@@ -166,7 +167,7 @@ export async function runLeetCodeBatch(limit: number): Promise<{ processed: numb
       // LeetCode is down or refusing us: stop here and let the rest wait for a later batch.
       blocked = true
       const message = error instanceof HttpError ? error.message : 'Could not read the reply from LeetCode'
-      if (!(error instanceof HttpError)) console.error(`LeetCode fetch for ${username} failed:`, error)
+      report('leetcode')
       await saveProfile(username, {
         error: message,
         // Clearing fetched_at lets staff queue it again without waiting for it to become old.

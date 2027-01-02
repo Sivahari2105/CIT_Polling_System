@@ -1,0 +1,33 @@
+name: PollFlow CI
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      NEXT_TELEMETRY_DISABLED: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm audit --omit=dev --audit-level=high
+      - run: npm run lint
+      - run: npm run type-check
+      - run: npm run build
+      - run: node tests/check-build.mjs
+      - run: node tests/monitor.mjs
+      - run: npx playwright install --with-deps chromium --only-shell
+      - run: npx supabase start -x studio,mailpit,imgproxy,storage-api,edge-runtime,logflare,vector,realtime,supavisor,postgres-meta > /dev/null
+      - run: node tests/prepare.mjs
+      - run: node tests/database.mjs race
+      - run: node tests/constraints.mjs
+      - run: node tests/usage.mjs
+      - run: docker compose up -d --build --wait
+      - run: node tests/docker.mjs smoke
+      - if: always()
+        run: docker compose down && npx supabase stop

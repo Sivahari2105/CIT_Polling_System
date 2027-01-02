@@ -17,8 +17,8 @@ const DEFAULT = {
   text: 'There was a problem with your login attempt. Please try again.',
 }
 
-export default function AuthErrorPage({ searchParams }: { searchParams: { type?: string | string[] } }) {
-  const { title, text } = MESSAGES[String(searchParams.type)] ?? DEFAULT
+export default async function AuthErrorPage({ searchParams }: { searchParams: Promise<{ type?: string | string[] }> }) {
+  const { title, text } = MESSAGES[String((await searchParams).type)] ?? DEFAULT
   return (
     <main className="dashboard-bg flex items-center justify-center p-4">
       <div className="card w-full max-w-lg text-center">

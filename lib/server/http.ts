@@ -1,4 +1,5 @@
 import 'server-only'
+import { report } from '../monitor'
 import { NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
@@ -39,7 +40,7 @@ export async function requireStaff(): Promise<StaffActor> {
 }
 
 /** Wraps a route so thrown errors become JSON responses. */
-export function route<Context>(handler: (request: Request, context: Context) => Promise<unknown>) {
+export function route<Context = { params: Promise<Record<string, string>> }>(handler: (request: Request, context: Context) => Promise<unknown>) {
   return async (request: Request, context: Context) => {
     try {
       return NextResponse.json((await handler(request, context)) ?? { ok: true })
@@ -47,7 +48,7 @@ export function route<Context>(handler: (request: Request, context: Context) => 
       if (error instanceof HttpError) {
         return NextResponse.json({ error: error.message }, { status: error.status })
       }
-      console.error(`${request.method} ${new URL(request.url).pathname} failed:`, error)
+      report('api')
       return NextResponse.json({ error: 'Something went wrong. Please try again.' }, { status: 500 })
     }
   }

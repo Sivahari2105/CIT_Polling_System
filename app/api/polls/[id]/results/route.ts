@@ -3,6 +3,6 @@ import { pollResults } from '@/lib/server/polls'
 
 export const dynamic = 'force-dynamic'
 
-export const GET = route<{ params: { id: string } }>(async (_request, { params }) =>
-  pollResults(await requireStaff(), parseId(params.id))
+export const GET = route<{ params: Promise<{ id: string }> }>(async (_request, { params }) =>
+  pollResults(await requireStaff(), parseId((await params).id))
 )

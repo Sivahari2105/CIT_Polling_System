@@ -1,0 +1,15 @@
+**
+!app/
+!components/
+!lib/
+!types/
+!package.json
+!package-lock.json
+!next.config.js
+!next-env.d.ts
+!postcss.config.js
+!tailwind.config.js
+!tsconfig.json
+!proxy.ts
+!instrumentation.ts
+**/.env*

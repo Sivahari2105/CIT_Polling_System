@@ -5,7 +5,7 @@ import { setTimeout as wait } from 'node:timers/promises'
 const app = spawn(process.execPath, ['node_modules/next/dist/bin/next','start','-H','127.0.0.1','-p','3100'], {
   stdio:'inherit', env: {...process.env, NEXTAUTH_URL:'http://127.0.0.1:3100',
     NEXTAUTH_SECRET:randomBytes(32).toString('hex'),
-    NEXT_PUBLIC_SUPABASE_URL:'http://127.0.0.1:54321', SUPABASE_SERVICE_ROLE_KEY:'unused',
+    SUPABASE_URL:'http://127.0.0.1:54321', NEXT_PUBLIC_SUPABASE_URL:'http://127.0.0.1:54321', SUPABASE_SERVICE_ROLE_KEY:'unused',
     GOOGLE_CLIENT_ID:'unused', GOOGLE_CLIENT_SECRET:'unused'}
 })
 try {
