@@ -3,7 +3,7 @@
 import { useState } from 'react'
 import toast from 'react-hot-toast'
 import { Spinner } from '@/components/ui'
-import { api, errorMessage } from '@/lib/api'
+import { api, ApiError, errorMessage } from '@/lib/api'
 import { DEFAULT_ABSENT_PROMPT, MAX_COMMENT_LENGTH, acceptsComment, needsReason } from '@/lib/poll-rules'
 import type { PollResponse, StudentPoll } from '@/types'
 
@@ -38,11 +38,16 @@ export default function ResponseForm({ poll, existing, onSaved, onCancel }: Prop
     }
     setIsSaving(true)
     try {
-      await api(`/api/polls/${poll.id}/response`, 'PUT', { optionIndex, comment })
+      await api(`/api/polls/${poll.id}/response`, 'PUT', { optionIndex, optionText: option, comment })
       toast.success(existing ? 'Response updated' : 'Response submitted')
       await onSaved().catch(() => {}) // Saved; the dashboard shows any refresh error.
     } catch (error) {
       toast.error(errorMessage(error))
+      if (error instanceof ApiError && error.status === 409) {
+        setOptionIndex(null)
+        setComment('')
+        await onSaved().catch(() => {})
+      }
     } finally {
       setIsSaving(false)
     }

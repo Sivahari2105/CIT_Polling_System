@@ -88,6 +88,7 @@ export default function PollCard({ poll, response, onSaved }: Props) {
           </div>
         ) : (
           <ResponseForm
+            key={JSON.stringify(poll.options)}
             poll={poll}
             existing={response}
             onSaved={async () => {

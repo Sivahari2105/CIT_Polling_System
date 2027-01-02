@@ -1,5 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 
+export class ApiError extends Error {
+  constructor(readonly status: number, message: string) { super(message) }
+}
+
 export async function api<T = unknown>(path: string, method = 'GET', body?: unknown): Promise<T> {
   let response: Response
   try {
@@ -12,8 +16,8 @@ export async function api<T = unknown>(path: string, method = 'GET', body?: unkn
     throw new Error('Network error. Please check your internet connection.')
   }
   const data = await response.json().catch(() => null)
-  if (response.status === 401) window.location.assign('/login')
-  if (!response.ok) throw new Error(data?.error ?? 'Something went wrong. Please try again.')
+  if (response.status === 401) window.location.replace(new URL('/login', window.location.origin).href)
+  if (!response.ok) throw new ApiError(response.status, data?.error ?? 'Something went wrong. Please try again.')
   return data as T
 }
 

@@ -10,11 +10,9 @@ import {
   MAX_AUTO_DELETE_DAYS,
   MAX_COMMENT_LENGTH,
   PERMANENT,
-  acceptsComment,
   autoDeleteAt,
   isOpenTo,
   matchesGender,
-  needsReason,
   validatePoll,
 } from '@/lib/poll-rules'
 import type {
@@ -232,7 +230,6 @@ const sameTime = (a: string | null, b: string | null) =>
 
 export async function updatePoll(actor: StaffActor, id: number, body: Record<string, unknown>) {
   const { poll, rows } = await ownPollGroup(actor, id)
-  const ids = rows.map((row) => row.id)
   const input = { ...parsePollInput(body), classIds: rows.map((row) => row.class_id) }
 
   // Fixing a typo should not extend the poll's life: only restart the clock if it was changed.
@@ -241,19 +238,12 @@ export async function updatePoll(actor: StaffActor, id: number, body: Record<str
   const deleteAt = keepClock ? poll.auto_delete_at : autoDeleteAt(input.autoDeleteDays, input.scheduledAt)
   assertValid(input, { previousDeadline: poll.deadline_at, deleteAt })
 
-  // Responses point at options by position, so answered options must stay where they are.
-  if (!poll.options.every((option, index) => input.options[index] === option)) {
-    const answered = unwrap(await db().from('poll_responses').select('id').in('poll_id', ids).limit(1))
-    if (answered.length > 0) {
-      throw new HttpError(409, 'Students have already answered, so existing options cannot be changed. You can add new ones at the end.')
-    }
-  }
-  unwrap(
-    await db()
-      .from('polls')
-      .update({ ...pollColumns(input, deleteAt), last_modified_at: new Date().toISOString() })
-      .in('id', ids)
-  )
+  const status = unwrap(await db().rpc('edit_poll', {
+    p_id: id, p_staff: actor.staffId, p_patch: pollColumns(input, deleteAt),
+  }))
+  if (status === 409) throw new HttpError(409, 'Students have already answered, so existing options cannot be changed. You can add new ones at the end.')
+  if (status === 403) throw new HttpError(403, 'Only the owner can edit this poll')
+  if (status !== 200) throw new HttpError(404, 'Poll not found')
 }
 
 export async function deletePoll(actor: StaffActor, id: number) {
@@ -322,35 +312,18 @@ export async function studentOverview({ student }: StudentActor): Promise<Studen
 
 /** Saves a student's answer, replacing any earlier one. */
 export async function respond({ student }: StudentActor, pollId: number, body: Record<string, unknown>) {
-  const poll = await findPoll(pollId)
-  const classes = await classesOf(student)
-  if (!classes.some((item) => item.id === poll.class_id) || !isOpenTo(poll, student.gender)) {
-    throw new HttpError(403, 'This poll is closed or not meant for you')
-  }
-  const { optionIndex } = body
-  if (typeof optionIndex !== 'number' || !Number.isInteger(optionIndex) || !(optionIndex in poll.options)) {
+  const { optionIndex, optionText } = body
+  if (typeof optionIndex !== 'number' || !Number.isInteger(optionIndex) || optionIndex < 0 || optionIndex > 2147483646) {
     throw new HttpError(400, 'Please select an option')
   }
-  const option = poll.options[optionIndex]
-  const comment = acceptsComment(poll.poll_category, option) ? text(body.comment) : ''
-  if (needsReason(poll.poll_category, option) && !comment) {
-    throw new HttpError(400, 'Please provide a reason for absenteeism')
-  }
-  if (comment.length > MAX_COMMENT_LENGTH) {
-    throw new HttpError(400, `Please keep your text under ${MAX_COMMENT_LENGTH} characters`)
-  }
-  unwrap(
-    await db()
-      .from('poll_responses')
-      .upsert(
-        {
-          poll_id: poll.id,
-          student_reg_no: student.reg_no,
-          option_index: optionIndex,
-          response: comment ? `${option} - ${comment}` : option,
-          responded_at: new Date().toISOString(),
-        },
-        { onConflict: 'poll_id,student_reg_no' }
-      )
-  )
+  const comment = text(body.comment)
+  if (comment.length > MAX_COMMENT_LENGTH) throw new HttpError(400, 'Comment too long')
+  const status = unwrap(await db().rpc('answer_poll', {
+    p_id: pollId, p_reg: student.reg_no, p_index: optionIndex,
+    p_option: typeof optionText === 'string' ? optionText : null, p_comment: comment,
+  }))
+  if (status === 409) throw new HttpError(409, 'This poll has changed. Please check the options again')
+  if (status === 400) throw new HttpError(400, 'Please provide a reason for absenteeism')
+  if (status === 403) throw new HttpError(403, 'This poll is closed or not meant for you')
+  if (status !== 200) throw new HttpError(404, 'Poll not found')
 }

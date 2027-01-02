@@ -2,17 +2,17 @@ import { formatDateTime, percent } from './format'
 import { countOptions } from './poll-rules'
 import type { ClassStudent, LeetCodeResult, PollResults, StaffPoll } from '@/types'
 
-type Sheet = { name: string; rows: Record<string, string | number>[] }
+import { workbookBytes, type Sheet } from './workbook'
 
 async function saveWorkbook(title: string, sheets: Sheet[]) {
-  const XLSX = await import('xlsx') // Large, so only loaded when someone exports.
-  const workbook = XLSX.utils.book_new()
-  for (const { name, rows } of sheets) {
-    XLSX.utils.book_append_sheet(workbook, XLSX.utils.json_to_sheet(rows), name)
-  }
+  const bytes = await workbookBytes(sheets)
   const safeTitle = title.replace(/[<>:"/\\|?*]/g, '-').replace(/\s+/g, '_').slice(0, 100)
   const date = new Date().toLocaleDateString('en-GB').replace(/\//g, '_')
-  XLSX.writeFile(workbook, `${safeTitle}_${date}.xlsx`)
+  const link = document.createElement('a')
+  link.href = URL.createObjectURL(new Blob([new Uint8Array(bytes)]))
+  link.download = `${safeTitle}_${date}.xlsx`
+  link.click()
+  setTimeout(() => URL.revokeObjectURL(link.href), 30000)
 }
 
 const studentColumns = (student: ClassStudent) => ({
