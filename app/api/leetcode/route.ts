@@ -1,3 +1,4 @@
+import { limit } from '@/lib/server/redis'
 import { HttpError, readJson, requireStaff, route } from '@/lib/server/http'
 import { leetCodeRows, queueLeetCode } from '@/lib/server/leetcode'
 
@@ -15,6 +16,8 @@ export const GET = route(async (request) =>
   leetCodeRows(await requireStaff(), parseClassId(new URL(request.url).searchParams.get('classId')))
 )
 
-export const POST = route(async (request) =>
-  queueLeetCode(await requireStaff(), parseClassId((await readJson(request)).classId))
-)
+export const POST = route(async (request) => {
+  const staff = await requireStaff()
+  await limit(staff, 'leetcode')
+  return queueLeetCode(staff, parseClassId((await readJson(request)).classId))
+})

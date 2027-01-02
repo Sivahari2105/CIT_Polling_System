@@ -9,7 +9,8 @@ import { findActor, type Actor, type StaffActor, type StudentActor } from './peo
 export class HttpError extends Error {
   constructor(
     readonly status: number,
-    message: string
+    message: string,
+    readonly retryAfter?: number
   ) {
     super(message)
   }
@@ -46,7 +47,10 @@ export function route<Context = { params: Promise<Record<string, string>> }>(han
       return NextResponse.json((await handler(request, context)) ?? { ok: true })
     } catch (error) {
       if (error instanceof HttpError) {
-        return NextResponse.json({ error: error.message }, { status: error.status })
+        return NextResponse.json({ error: error.message }, {
+          status: error.status,
+          headers: error.retryAfter ? { 'Retry-After': String(error.retryAfter) } : undefined,
+        })
       }
       report('api')
       return NextResponse.json({ error: 'Something went wrong. Please try again.' }, { status: 500 })

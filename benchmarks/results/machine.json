@@ -1,0 +1,10 @@
+{
+  "cpu": "12th Gen Intel(R) Core(TM) i5-12450H",
+  "threads": 12,
+  "memoryBytes": 16831897600,
+  "os": "win32 10.0.26200",
+  "docker": "29.10.2 12 CPUs 2057367552 bytes",
+  "k6": "k6 v2.4.0 (commit/dd9395906d, go1.27.3, linux/amd64)",
+  "image": "sha256:3c4649d0905ad335048363b81d46dfb2aba8a89db7e367cb5ca355e0f9f3b084",
+  "commit": "9446f5386ea14ba65f3b1ce8d664cf1abee5e392"
+}

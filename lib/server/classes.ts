@@ -1,21 +1,15 @@
 import 'server-only'
-import { cached } from './cache'
 import { db, fetchAll } from './db'
 import type { ClassRow, ClassStudent, Student } from '@/types'
 
 export const STUDENT_COLUMNS =
   'reg_no, name, email, department, section, year, gender, h_d, mobile_number, leetcode_contest_id'
 
-// Every request needs the class list, and it only changes when an administrator edits it.
-const CLASS_CACHE_MS = 60_000
-
-const loadClasses = cached(CLASS_CACHE_MS, (_key: 'all') =>
+// Class mappings participate in authorization. Look them up on each request.
+export const allClasses = () =>
   fetchAll<ClassRow>((from, to) =>
     db().from('classes').select('id, department, section, year').order('section').order('year').order('id').range(from, to)
   )
-)
-
-export const allClasses = () => loadClasses('all')
 
 const inClass = (student: Student, item: ClassRow) =>
   student.department === item.department &&

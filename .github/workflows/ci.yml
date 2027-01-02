@@ -27,7 +27,11 @@ jobs:
       - run: node tests/database.mjs race
       - run: node tests/constraints.mjs
       - run: node tests/usage.mjs
+      - run: docker run -d --rm --name pollflow-test-redis -p 127.0.0.1:16379:6379 redis:7-alpine
+      - run: node tests/redis.mjs
       - run: docker compose up -d --build --wait
       - run: node tests/docker.mjs smoke
+      - run: node tests/access.mjs
+      - run: node tests/browser.mjs
       - if: always()
         run: docker compose down && npx supabase stop

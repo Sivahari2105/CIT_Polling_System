@@ -1,6 +1,6 @@
 import 'server-only'
 import { randomUUID } from 'crypto'
-import { cached } from './cache'
+import { classPolls, invalidate, limit } from './redis'
 import { classesOf, studentsIn } from './classes'
 import { db, fetchAll, unwrap } from './db'
 import { HttpError } from './http'
@@ -195,6 +195,7 @@ const pollColumns = (input: PollInput, deleteAt: string | null) => ({
 })
 
 export async function createPoll(actor: StaffActor, body: Record<string, unknown>) {
+  await limit(actor, 'create')
   const input = parsePollInput(body)
   const deleteAt = autoDeleteAt(input.autoDeleteDays, input.scheduledAt)
   assertValid(input, { deleteAt })
@@ -217,6 +218,7 @@ export async function createPoll(actor: StaffActor, body: Record<string, unknown
         }))
       )
   )
+  await invalidate(input.classIds)
 }
 
 async function ownPollGroup(actor: StaffActor, id: number) {
@@ -244,20 +246,18 @@ export async function updatePoll(actor: StaffActor, id: number, body: Record<str
   if (status === 409) throw new HttpError(409, 'Students have already answered, so existing options cannot be changed. You can add new ones at the end.')
   if (status === 403) throw new HttpError(403, 'Only the owner can edit this poll')
   if (status !== 200) throw new HttpError(404, 'Poll not found')
+  await invalidate(input.classIds)
 }
 
 export async function deletePoll(actor: StaffActor, id: number) {
   const { rows } = await ownPollGroup(actor, id)
   unwrap(await db().from('polls').delete().in('id', rows.map((row) => row.id)))
+  await invalidate(rows.map(row => row.class_id))
 }
 
 // Students -------------------------------------------------------------------
 
-// Students of one class all ask for the same polls. Answers are never cached, and
-// `respond` reads the poll again, so a closed poll cannot be answered through this.
-const OPEN_POLLS_CACHE_MS = 5_000
-
-const openPollsOf = cached(OPEN_POLLS_CACHE_MS, (classId: number) => {
+const openPollsOf = (classId: number) => classPolls(classId, () => {
   const now = `"${new Date().toISOString()}"`
   return fetchAll<PollWithStaff>((from, to) =>
     db()
@@ -311,7 +311,9 @@ export async function studentOverview({ student }: StudentActor): Promise<Studen
 }
 
 /** Saves a student's answer, replacing any earlier one. */
-export async function respond({ student }: StudentActor, pollId: number, body: Record<string, unknown>) {
+export async function respond(actor: StudentActor, pollId: number, body: Record<string, unknown>) {
+  await limit(actor, 'answer')
+  const { student } = actor
   const { optionIndex, optionText } = body
   if (typeof optionIndex !== 'number' || !Number.isInteger(optionIndex) || optionIndex < 0 || optionIndex > 2147483646) {
     throw new HttpError(400, 'Please select an option')

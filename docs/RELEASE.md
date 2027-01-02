@@ -1,11 +1,11 @@
 # PollFlow release checklist for the owner
 
-The revised application is local. No release, GitHub push or change to the live database has been made by this work.
+Use this checklist before merging or deploying PollFlow. A Git push can trigger a hosting integration. Confirm the target branch and pause automatic production deployment until the database migration is ready.
 
 ## Before deployment
 
 - [ ] Review the diff from 69818c3, including the PostgreSQL grants and every function in [atomic-polls.sql](../supabase/atomic-polls.sql).
-- [ ] Push the approved commits yourself and verify the actual GitHub Actions run. Check the local tests on an isolated stack first.
+- [ ] Verify the GitHub Actions run for the exact revision being released. Check the local tests on an isolated stack first.
 - [ ] Save a database backup, confirm that a restore is possible and record the currently deployed commit and settings in your private deployment system.
 - [ ] Compare the live schema with the prior setup. Check for group_id, scheduled_at_time, deadline_at, auto_delete_at, text array options, the class and student columns, and the unique constraint on poll_id and student_reg_no. If they differ, reconcile them on a separate staging copy before proceeding. Do not blindly run the full setup on an existing database.
 - [ ] Verify current credentials and allowed Google callback URLs. Use production-specific secrets. Never use local demo secrets, the synthetic sample script or the test issuer in production.

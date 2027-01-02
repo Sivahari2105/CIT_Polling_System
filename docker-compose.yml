@@ -12,4 +12,13 @@ services:
     environment:
       NEXTAUTH_URL: http://127.0.0.1:3200
       SUPABASE_URL: http://host.docker.internal:54321
+      REDIS_URL: "${POLL_REDIS-redis://redis:6379}"
     extra_hosts: ["host.docker.internal:host-gateway"]
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 2s
+      retries: 10
